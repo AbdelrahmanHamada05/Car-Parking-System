@@ -1,55 +1,35 @@
 /******************************************************************************
  *
- * Module: UltraSonic Sensor
+ * Module: Ultrasonic Sensor
  *
  * File Name: ultrasonic.h
  *
- * Description: Source file for the UltraSonic Sensor driver
+ * Description: Header file for the HC-SR04 driver
  *
  * Author: Abdelrahman Hamada
  *
- *******************************************************************************/
+ ******************************************************************************/
 #ifndef ULTRASONIC_H_
 #define ULTRASONIC_H_
 
 #include "std_types.h"
 #include "gpio.h"
 
-/*------------------------- Configurations ----------------------------*/
-
 #define ULTRASONIC_TRIGGER_PORT_ID   PORTD_ID
 #define ULTRASONIC_TRIGGER_PIN_ID    PIN7_ID
 
-/*------------------------ Functions Prototype ------------------------*/
+/* Returned when no complete rising/falling echo pulse was captured. */
+#define ULTRASONIC_INVALID_DISTANCE  0xFFFFU
 
-#define US_VCC 5
-
-/*
- * Description:
- * Initialize the ultrasonic:
- * 1. Initialize ICU driver
- * 2. Set ICU callback function
- * 3. Configure trigger pin as output
- */
 void Ultrasonic_init(void);
-
-/*
- * Description:
- * Send the trigger pulse to HC-SR04 sensor
- */
 void Ultrasonic_Trigger(void);
 
 /*
- * Description:
- * Trigger the sensor and return the measured distance in cm
+ * Trigger one HC-SR04 measurement and return the rounded distance in cm.
+ * Returns ULTRASONIC_INVALID_DISTANCE if the echo is not captured.
  */
 uint16 Ultrasonic_readDistance(void);
 
-/*
- * Description:
- * Callback function for ICU – calculates the high time of Echo pulse
- */
 void Ultrasonic_edgeProcessing(void);
-
 
 #endif /* ULTRASONIC_H_ */
