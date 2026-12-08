@@ -1,100 +1,125 @@
 /******************************************************************************
  *
- * Module: UltraSonic Sensor
+ * Module: Ultrasonic Sensor
  *
  * File Name: ultrasonic.c
  *
- * Description: Source file for the UltraSonic Sensor driver
+ * Description: HC-SR04 driver using Timer1 Input Capture
  *
  * Author: Abdelrahman Hamada
  *
- *******************************************************************************/
+ ******************************************************************************/
 #include "ultrasonic.h"
 #include "icu.h"
 #include "gpio.h"
-#include <util\delay.h>
+#include <util/delay.h>
+#include <util/atomic.h>
+#include <avr/io.h>
 
-static uint16 timerValue = 0;
-static uint8 counter = 0;
+static volatile uint16 g_echoTicks = 0;
+static volatile uint8 g_captureState = 0;
+static volatile uint8 g_captureReady = 0;
+
 /*
- * Description:
- * Initialize the ultrasonic:
- * 1. Initialize ICU driver
- * 2. Set ICU callback function
- * 3. Configure trigger pin as output
+ * Initialize Timer1 Input Capture for a 2 MHz counter clock
+ * (16 MHz CPU / 8) and configure the HC-SR04 trigger output.
  */
 void Ultrasonic_init(void)
 {
-	/*
-	 * The ICU should be configured with a frequency of F_CPU/8 and set to
-	 * detect the rising edge as the first edge.
-	 */
-	ICU_ConfigType config1 = {F_CPU_8, RISING};
-	ICU_init(&config1);
+    ICU_ConfigType config = {F_CPU_8, RISING};
 
-	ICU_setCallBack(Ultrasonic_edgeProcessing);
+    g_echoTicks = 0;
+    g_captureState = 0;
+    g_captureReady = 0;
 
-	GPIO_setupPinDirection(ULTRASONIC_TRIGGER_PORT_ID, ULTRASONIC_TRIGGER_PIN_ID, PIN_OUTPUT);
+    ICU_init(&config);
+    ICU_setCallBack(Ultrasonic_edgeProcessing);
+
+    GPIO_setupPinDirection(ULTRASONIC_TRIGGER_PORT_ID,
+                           ULTRASONIC_TRIGGER_PIN_ID,
+                           PIN_OUTPUT);
+    GPIO_writePin(ULTRASONIC_TRIGGER_PORT_ID,
+                  ULTRASONIC_TRIGGER_PIN_ID,
+                  LOGIC_LOW);
 }
-/*
- * Send the trigger pulse to the ultrasonic sensor.
- */
+
+/* Send the 10 us trigger pulse required by the HC-SR04. */
 void Ultrasonic_Trigger(void)
 {
-	GPIO_writePin(ULTRASONIC_TRIGGER_PORT_ID, ULTRASONIC_TRIGGER_PIN_ID, LOGIC_HIGH);
-	_delay_us(10);
-	GPIO_writePin(ULTRASONIC_TRIGGER_PORT_ID, ULTRASONIC_TRIGGER_PIN_ID, LOGIC_LOW);
+    GPIO_writePin(ULTRASONIC_TRIGGER_PORT_ID,
+                  ULTRASONIC_TRIGGER_PIN_ID,
+                  LOGIC_HIGH);
+    _delay_us(10);
+    GPIO_writePin(ULTRASONIC_TRIGGER_PORT_ID,
+                  ULTRASONIC_TRIGGER_PIN_ID,
+                  LOGIC_LOW);
 }
+
 /*
- * Send the trigger pulse by using the Ultrasonic_Trigger
- * function.
- * Start the measurement process via the ICU driver.
- * The measured distance are in Centimeters
+ * Trigger one measurement and wait for the echo window.
+ * Returns ULTRASONIC_INVALID_DISTANCE when no complete pulse is captured.
  */
 uint16 Ultrasonic_readDistance(void)
 {
-	/*Sends trigger*/
-	Ultrasonic_Trigger();
+    uint16 echoTicks;
+    uint8 captureReady;
 
-	_delay_ms(30);
+    /*
+     * Clear previous measurement state atomically. Clear ICF1 so a pending
+     * capture from the previous trigger cannot be mistaken for this echo.
+     */
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE)
+    {
+        g_echoTicks = 0;
+        g_captureState = 0;
+        g_captureReady = 0;
 
-	/*
-	 * Calculate distance
-	 * Rounding the distance value to the nearest integer
-	 * Example: if distance = 11.2 -> 11.2 + 0.5 = 11.7 = 11
-	 * 			if distance = 11.6 -> 11.6 + 0.5 = 12.1 = 12
-	 */
-	return (uint16)((float32)(timerValue/117.6) + 0.5);
+        ICU_setEdgeDetectionType(RISING);
+        ICU_clearTimerValue();
+        TIFR = (1 << ICF1);
+    }
 
+    Ultrasonic_Trigger();
+
+    /* A 30 ms window covers the HC-SR04's nominal maximum-range echo pulse. */
+    _delay_ms(30);
+
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE)
+    {
+        captureReady = g_captureReady;
+        echoTicks = g_echoTicks;
+    }
+
+    if (!captureReady)
+    {
+        return ULTRASONIC_INVALID_DISTANCE;
+    }
+
+    /*
+     * Timer1 ticks at 2 MHz: 2 ticks/us.
+     * HC-SR04 distance in cm is approximately echo_us / 58.2.
+     * Round to the nearest centimetre using integer arithmetic:
+     * distance_cm = (echo_ticks * 10 / 1164).
+     */
+    return (uint16)((((uint32)echoTicks * 10UL) + 582UL) / 1164UL);
 }
-/*
- * Description:
- * Callback function for ICU – calculates the high time of Echo pulse
- */
+
+/* Capture the rising edge, then the falling edge of the echo pulse. */
 void Ultrasonic_edgeProcessing(void)
 {
-	counter++;
-	if(counter == 1)
-	{
-		/*
-		 * Clearing Timer to Starts Counting until the next falling edge.
-		 */
-		ICU_clearTimerValue();
-		ICU_setEdgeDetectionType(FALLING);
-	}
-	else if(counter == 2)
-	{
-		/*
-		 * Falling Edge Detected:
-		 * 1- Registering the value of the ICU into a static global variable
-		 * 2- Reseting The Timer
-		 * 3- Reseting the Counter
-		 * 4- Setting the edge back to rising edge
-		 */
-		timerValue = ICU_getInputCaptureValue();
-		ICU_clearTimerValue();
+    if (g_captureState == 0)
+    {
+        ICU_clearTimerValue();
+        ICU_setEdgeDetectionType(FALLING);
+        g_captureState = 1;
+    }
+    else
+    {
+        g_echoTicks = ICU_getInputCaptureValue();
+        g_captureReady = 1;
 
-		counter = 0;
-		ICU_setEdgeDetectionType(RISING);
-	}
+        ICU_clearTimerValue();
+        ICU_setEdgeDetectionType(RISING);
+        g_captureState = 0;
+    }
 }
